@@ -116,8 +116,50 @@ namespace PdfSharp.Pdf.Filters
             // Works with .NET 6 even without Close. But when adding support for .NET 4.7.2, we searched a while until we found that only the Close was needed.
             zip.Close();
 
+            // RFC 1950 requires the zlib stream to END with the Adler-32 checksum of the uncompressed
+            // data (4 bytes, most significant byte first). DeflateStream writes raw deflate only, so
+            // without this the stream is truncated. Most readers tolerate that, but Adobe Acrobat
+            // silently drops some such images: e.g. a signature widget whose appearance image was
+            // encoded here rendered EMPTY in Acrobat while Acrobat still reported the signature valid.
+            var adler = ComputeAdler32(data);
+            ms.WriteByte((byte)(adler >> 24));
+            ms.WriteByte((byte)(adler >> 16));
+            ms.WriteByte((byte)(adler >> 8));
+            ms.WriteByte((byte)adler);
+
             ms.Capacity = (int)ms.Length;
             return ms.GetBuffer();
+        }
+
+        /// <summary>
+        /// Adler-32 checksum per RFC 1950. Reduces modulo 65521 only every 5552 bytes,
+        /// the largest run for which the sums cannot overflow a uint.
+        /// </summary>
+        internal static uint ComputeAdler32(byte[] data)
+        {
+            const uint modulus = 65521;
+            const int maxRun = 5552;
+
+            uint s1 = 1, s2 = 0;
+            var index = 0;
+            var remaining = data.Length;
+
+            while (remaining > 0)
+            {
+                var run = remaining < maxRun ? remaining : maxRun;
+                remaining -= run;
+
+                while (run-- > 0)
+                {
+                    s1 += data[index++];
+                    s2 += s1;
+                }
+
+                s1 %= modulus;
+                s2 %= modulus;
+            }
+
+            return (s2 << 16) | s1;
         }
 
         /// <summary>
